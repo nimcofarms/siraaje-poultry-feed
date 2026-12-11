@@ -1,0 +1,4 @@
+# https://developers.cloudflare.com/workers/static-assets/headers
+# Hashed Next.js build assets never change: cache them for a year (same behaviour as Vercel).
+/_next/static/*
+  Cache-Control: public,max-age=31536000,immutable

@@ -1,0 +1,99 @@
+name: Cloudflare build verification (Linux)
+
+# Reproducible Linux verification of the Cloudflare Workers build.
+# - Builds with OpenNext WITHOUT any secrets (proves no build-time secrets are needed).
+# - Measures the Worker bundle size (wrangler --dry-run, nothing is uploaded).
+# - Runs the app in the real Workers runtime (workerd) against a throwaway PostgreSQL 17
+#   service and a local mock file store, then runs the regression and DB checks.
+# No Cloudflare credentials, no production data and no secrets are used. Read-only token.
+on:
+  workflow_dispatch:
+  push:
+    branches: [cloudflare-migration]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: siraaje_test
+          POSTGRES_PASSWORD: local_test_only
+          POSTGRES_DB: siraaje_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U siraaje_test -d siraaje_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      WRANGLER_SEND_METRICS: "false"
+      TEST_DB_CONFIRM: RESET-TEST-DATABASE # throwaway CI database only (see tests/regression/guard.cjs)
+      TEST_DATABASE_URL: postgresql://siraaje_test:local_test_only@127.0.0.1:5432/siraaje_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install (lockfile only)
+        run: npm ci --no-audit --no-fund
+
+      - name: Fail if any env file is tracked
+        run: |
+          if git ls-files | grep -E '(^|/)\.(env|dev\.vars)($|\.)' | grep -v '\.dev\.vars\.example$'; then
+            echo "::error::An env/secret file is tracked by git"; exit 1
+          fi
+
+      - name: OpenNext build (no secrets in the environment)
+        run: npx opennextjs-cloudflare build
+
+      - name: Bundle size (dry run, nothing uploaded)
+        run: |
+          npx wrangler deploy --dry-run | tee dryrun.txt
+          npx wrangler deploy --dry-run --env staging | tee dryrun-staging.txt
+          grep "Total Upload" dryrun.txt
+
+      - name: Secret scan of the build output
+        run: |
+          if grep -rIl -E 'postgres(ql)?://[^ "]+:[^ "]+@|vercel_blob_rw_[A-Za-z0-9]{10,}' .open-next; then
+            echo "::error::Credential-like string found in build output"; exit 1
+          fi
+
+      - name: Prepare isolated test database
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+        run: |
+          npx prisma db push
+          node tests/regression/seed.cjs
+
+      - name: Start mock file store and Workers runtime preview
+        run: |
+          printf 'DATABASE_URL=%s\nJWT_SECRET=%s\nBLOB_READ_WRITE_TOKEN=vercel_blob_rw_localtest_notarealsecret\nVERCEL_BLOB_API_URL=http://127.0.0.1:4599\n' \
+            "$TEST_DATABASE_URL" "ci-test-only-$(openssl rand -hex 16)" > .dev.vars
+          nohup node tests/regression/mock-blob.cjs > mock-blob.log 2>&1 &
+          nohup npx opennextjs-cloudflare preview --port 8787 --ip 127.0.0.1 > preview.log 2>&1 &
+          curl -s -o /dev/null --retry 90 --retry-connrefused --retry-delay 2 http://127.0.0.1:8787/
+
+      - name: Regression suite on workerd
+        run: node tests/regression/regression.mjs http://127.0.0.1:8787 workerd-linux
+
+      - name: Database checks (transactions, connection cleanup)
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+        run: node tests/regression/db-checks.mjs
+
+      - name: Logs on failure
+        if: failure()
+        run: tail -n 200 preview.log mock-blob.log || true

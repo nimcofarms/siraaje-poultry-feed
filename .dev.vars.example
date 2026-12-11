@@ -1,0 +1,6 @@
+# Copy to .dev.vars for local `npm run preview` (Workers runtime). Never commit .dev.vars.
+# Use a LOCAL/TEST database only, never production.
+NEXTJS_ENV=development
+DATABASE_URL=
+JWT_SECRET=
+BLOB_READ_WRITE_TOKEN=

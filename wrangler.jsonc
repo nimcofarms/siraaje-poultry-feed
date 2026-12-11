@@ -1,0 +1,48 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	// Cloudflare Worker for siraajepoultryfeed.com (built by @opennextjs/cloudflare).
+	//
+	// Production (top level): Worker "siraaje-poultry-feed".
+	//   Reachable only through the custom domain attached at cutover (no workers.dev URL).
+	// Staging (env.staging): Worker "siraaje-poultry-feed-staging".
+	//   Reachable only at its workers.dev URL, protected by Cloudflare Access.
+	//   Uses a separate test database, test-only secrets and a separate test file store.
+	//
+	// Runtime secrets (never in this file), set per environment:
+	//   DATABASE_URL, JWT_SECRET, BLOB_READ_WRITE_TOKEN
+	//   e.g. `npx wrangler secret put JWT_SECRET --env staging`
+	"name": "siraaje-poultry-feed",
+	"main": ".open-next/worker.js",
+	"compatibility_date": "2026-12-01",
+	"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+	"assets": {
+		"directory": ".open-next/assets",
+		"binding": "ASSETS"
+	},
+	// next/image optimization through Cloudflare Images (Images Free plan: 5,000 unique transformations/month).
+	"images": {
+		"binding": "IMAGES"
+	},
+	"observability": {
+		"enabled": true
+	},
+	"workers_dev": false,
+	"preview_urls": false,
+	"env": {
+		"staging": {
+			// Bindings are not inherited by environments, so they are repeated here.
+			"assets": {
+				"directory": ".open-next/assets",
+				"binding": "ASSETS"
+			},
+			"images": {
+				"binding": "IMAGES"
+			},
+			"observability": {
+				"enabled": true
+			},
+			"workers_dev": true,
+			"preview_urls": false
+		}
+	}
+}
