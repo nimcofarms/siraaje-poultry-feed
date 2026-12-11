@@ -65,3 +65,4 @@ siraajpoultry_files/
 skills-lock.json
 .vercel
 .env*
+/tests/regression/results-*.json

@@ -1,0 +1,88 @@
+name: Security update verification (Next.js 16.4.6)
+
+# Verifies the Next.js security update on Linux WITHOUT a Vercel Preview: Vercel Preview deployments of
+# this project receive the production database credentials, so this branch is never built on Vercel
+# (see vercel.json). Uses a throwaway PostgreSQL 17 service, a local mock file store and no secrets.
+on:
+  workflow_dispatch:
+  push:
+    branches: [security/next-16.4.6]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: siraaje_test
+          POSTGRES_PASSWORD: local_test_only
+          POSTGRES_DB: siraaje_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U siraaje_test -d siraaje_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      TEST_DB_CONFIRM: RESET-TEST-DATABASE # throwaway CI database only (see tests/regression/guard.cjs)
+      DATABASE_URL: postgresql://siraaje_test:local_test_only@127.0.0.1:5432/siraaje_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install (lockfile only)
+        run: npm ci --no-audit --no-fund
+
+      - name: Installed versions must be exactly the patched ones
+        run: |
+          node -e '
+            const v = (p) => require(p + "/package.json").version;
+            const got = { next: v("next"), "eslint-config-next": v("eslint-config-next") };
+            console.log(got);
+            if (got.next !== "16.4.6" || got["eslint-config-next"] !== "16.4.6") process.exit(1);'
+
+      - name: Production dependency audit (next must not be flagged)
+        run: |
+          npm audit --omit=dev --json > audit.json || true
+          node -e '
+            const a = require("./audit.json");
+            console.log(JSON.stringify(a.metadata.vulnerabilities));
+            for (const [n, x] of Object.entries(a.vulnerabilities || {})) console.log(n, x.severity);
+            if (a.vulnerabilities && a.vulnerabilities.next) { console.error("next is still flagged"); process.exit(1); }'
+
+      - name: Build (same command as Vercel)
+        run: npm run build
+
+      - name: Prepare isolated test database
+        run: |
+          npx prisma db push
+          node tests/regression/seed.cjs
+
+      - name: Start mock file store and the app (next start)
+        run: |
+          nohup node tests/regression/mock-blob.cjs > mock-blob.log 2>&1 &
+          JWT_SECRET="ci-test-only-$(openssl rand -hex 16)" \
+          BLOB_READ_WRITE_TOKEN=vercel_blob_rw_localtest_notarealsecret \
+          VERCEL_BLOB_API_URL=http://127.0.0.1:4599 \
+          nohup npx next start -p 3100 -H 127.0.0.1 > app.log 2>&1 &
+          curl -s -o /dev/null --retry 60 --retry-connrefused --retry-delay 2 http://127.0.0.1:3100/
+
+      - name: Regression suite (59 checks)
+        run: node tests/regression/regression.mjs http://127.0.0.1:3100 security-linux
+
+      - name: Logs on failure
+        if: failure()
+        run: tail -n 200 app.log mock-blob.log || true
