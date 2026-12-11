@@ -49,7 +49,7 @@ jobs:
       - name: Installed versions must be exactly the patched ones
         run: |
           node -e '
-            const v = (p) => require(p + "/package.json").version;
+            const v = (p) => JSON.parse(require("fs").readFileSync("node_modules/" + p + "/package.json", "utf8")).version;
             const got = { next: v("next"), "eslint-config-next": v("eslint-config-next") };
             console.log(got);
             if (got.next !== "16.4.6" || got["eslint-config-next"] !== "16.4.6") process.exit(1);'
